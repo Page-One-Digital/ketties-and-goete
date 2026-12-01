@@ -1661,78 +1661,89 @@
             }
         }
 
-        window.submitOrder = async function(e) {
-            e.preventDefault();
-            const name = document.getElementById("order-name").value;
-            const phone = document.getElementById("order-phone").value;
-            const email = document.getElementById("order-email").value;
-            const address = document.getElementById("order-address").value;
-            const paymentMethod = document.getElementById("order-payment").value;
+window.submitOrder = async function(e) {
+    e.preventDefault();
+    const name = document.getElementById("order-name").value;
+    const phone = document.getElementById("order-phone").value;
+    const email = document.getElementById("order-email").value;
+    const address = document.getElementById("order-address").value;
+    const paymentMethod = document.getElementById("order-payment").value;
 
-            const subtotal = cart.reduce((sum, item) => sum + (item.finalPrice * item.qty), 0);
-            const shipping = subtotal >= 500 ? 0 : 100;
-            const total = subtotal + shipping;
+    const subtotal = cart.reduce((sum, item) => sum + (item.finalPrice * item.qty), 0);
+    const shipping = subtotal >= 500 ? 0 : 100;
+    const total = subtotal + shipping;
 
-            const isPayFast = paymentMethod.includes("PayFast");
+    const isPayFast = paymentMethod.includes("PayFast");
 
-            const orderData = {
-                uid: currentCustomer ? currentCustomer.uid : null,
-                name, phone, email, address, payment: paymentMethod,
-                items: cart.map(item => ({
-                    id: item.id,
-                    name: item.name,
-                    selectedOption: item.selectedOption,
-                    finalPrice: item.finalPrice,
-                    qty: item.qty
-                })),
-                total,
-                status: "Pending Payment",
-                createdAt: new Date().toISOString()
-            };
+    const orderData = {
+        uid: currentCustomer ? currentCustomer.uid : null,
+        name, phone, email, address, payment: paymentMethod,
+        items: cart.map(item => ({
+            id: item.id,
+            name: item.name,
+            selectedOption: item.selectedOption,
+            finalPrice: item.finalPrice,
+            qty: item.qty
+        })),
+        total,
+        status: "Pending Payment",
+        createdAt: new Date().toISOString()
+    };
 
+    try {
+        const docRef = await addDoc(collection(db, "orders"), orderData);
+        const orderId = docRef.id;
+        const orderItemsFormatted = cart.map(i => `${i.qty}x ${i.name} (${i.selectedOption}) - R${(i.finalPrice * i.qty).toFixed(2)}`).join('\n');
+
+        await decrementStock(cart);
+
+        const emailPayload = {
+            order_id: orderId.substring(0, 8),
+            customer_name: name,
+            customer_phone: phone,
+            customer_email: email,
+            customer_address: address,
+            payment_method: paymentMethod,
+            order_items: orderItemsFormatted,
+            order_total: total.toFixed(2)
+        };
+
+        const sendEmailWithTimeout = Promise.race([
+            emailjs.send("service_q2vtu6a", "template_enbu2zn", emailPayload),
+            new Promise((resolve) => setTimeout(() => resolve({ timedOut: true }), 2500))
+        ]);
+
+        if (!isPayFast) {
+            sendEmailWithTimeout.catch((err) => console.log("EmailJS failed:", err));
+            cart = [];
+            saveCartToStorage();
+            updateCartUI();
+            closeCheckoutModal();
+            document.getElementById("checkout-form").reset();
+            openEftModal();
+        } else {
             try {
-                const docRef = await addDoc(collection(db, "orders"), orderData);
-                const orderId = docRef.id;
-                const orderItemsFormatted = cart.map(i => `${i.qty}x ${i.name} (${i.selectedOption}) - R${(i.finalPrice * i.qty).toFixed(2)}`).join('\n');
-
-                await decrementStock(cart);
-
-                // Send EmailJS confirmation immediately upon order submission for both EFT and PayFast
-                emailjs.send("service_q2vtu6a", "template_enbu2zn", {
-                    order_id: orderId.substring(0, 8),
-                    customer_name: name,
-                    customer_phone: phone,
-                    customer_email: email,
-                    customer_address: address,
-                    payment_method: paymentMethod,
-                    order_items: orderItemsFormatted,
-                    order_total: total.toFixed(2)
-                }).catch((err) => console.log("EmailJS failed:", err));
-
-                if (!isPayFast) {
-                    cart = [];
-                    saveCartToStorage();
-                    updateCartUI();
-                    closeCheckoutModal();
-                    document.getElementById("checkout-form").reset();
-                    openEftModal();
-                } else {
-                    const siteUrl = window.location.href.split('?')[0];
-                    document.getElementById("pf-return").value = siteUrl + "?status=success&order_id=" + orderId;
-                    document.getElementById("pf-cancel").value = siteUrl + "?status=cancel";
-                    document.getElementById("pf-notify").value = "https://us-central1-ketties-n-goete.cloudfunctions.net/payfastITN";
-                    document.getElementById("pf-name").value = name;
-                    document.getElementById("pf-email").value = email;
-                    document.getElementById("pf-m-id").value = orderId;
-                    document.getElementById("pf-amount").value = total.toFixed(2);
-                    document.getElementById("pf-item").value = `Ketties & Goete Order #${orderId.substring(0, 8)}`;
-                    document.getElementById("payfast-form").submit();
-                }
+                await sendEmailWithTimeout;
             } catch (err) {
-                alert("There was a problem placing your order: " + (err.message || "Please try again or contact support."));
-                console.error("Order submission error:", err);
+                console.log("EmailJS failed before PayFast redirect:", err);
             }
+
+            const siteUrl = window.location.href.split('?')[0];
+            document.getElementById("pf-return").value = siteUrl + "?status=success&order_id=" + orderId;
+            document.getElementById("pf-cancel").value = siteUrl + "?status=cancel";
+            document.getElementById("pf-notify").value = "https://us-central1-ketties-n-goete.cloudfunctions.net/payfastITN";
+            document.getElementById("pf-name").value = name;
+            document.getElementById("pf-email").value = email;
+            document.getElementById("pf-m-id").value = orderId;
+            document.getElementById("pf-amount").value = total.toFixed(2);
+            document.getElementById("pf-item").value = `Ketties & Goete Order #${orderId.substring(0, 8)}`;
+            document.getElementById("payfast-form").submit();
         }
+    } catch (err) {
+        alert("There was a problem placing your order: " + (err.message || "Please try again or contact support."));
+        console.error("Order submission error:", err);
+    }
+}
 
         window.handleNewsletterSubmit = async function(e) {
             e.preventDefault();
